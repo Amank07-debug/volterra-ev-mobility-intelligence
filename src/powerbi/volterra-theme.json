@@ -1,0 +1,26 @@
+{
+  "name": "VOLTERRA",
+  "dataColors": ["#00A86B", "#0891B2", "#65A30D", "#7C3AED", "#EA580C", "#DB2777", "#0F766E", "#4F46E5"],
+  "background": "#FAFAFA",
+  "foreground": "#212121",
+  "tableAccent": "#00A86B",
+  "good": "#00A86B",
+  "neutral": "#CA8A04",
+  "bad": "#DC2626",
+  "maximum": "#00A86B",
+  "center": "#E5E7EB",
+  "minimum": "#FAFAFA",
+  "textClasses": {
+    "title": {"fontFace": "Segoe UI Semibold", "fontSize": 14, "color": "#212121"},
+    "label": {"fontFace": "Segoe UI", "fontSize": 10, "color": "#666666"},
+    "callout": {"fontFace": "Segoe UI Light", "fontSize": 28, "color": "#212121"}
+  },
+  "visualStyles": {
+    "*": {"*": {
+      "border": [{"show": false}],
+      "background": [{"show": true, "color": {"solid": {"color": "#FFFFFF"}}, "transparency": 0}],
+      "visualHeader": [{"show": true}]
+    }},
+    "page": {"*": {"background": [{"color": {"solid": {"color": "#FAFAFA"}}, "transparency": 0}]}}
+  }
+}

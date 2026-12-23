@@ -1,0 +1,22 @@
+# Production overrides:  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Requires a real .env (DATABASE_PASSWORD, API_TOKEN_SECRET, FRONTEND_URL). The API is not published;
+# only the web app is, and it adds the bearer token server-side.
+services:
+  db:
+    ports: !reset []
+    restart: unless-stopped
+  seed:
+    environment:
+      VOLTERRA_DATA_PROFILE: ${VOLTERRA_DATA_PROFILE:-full}
+  api:
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      API_TOKEN_SECRET: ${API_TOKEN_SECRET:?set API_TOKEN_SECRET in .env}
+      API_WORKERS: ${API_WORKERS:-4}
+    deploy:
+      resources: { limits: { memory: 1g } }
+  web:
+    restart: unless-stopped
+    environment:
+      API_TOKEN: ${API_TOKEN_SECRET:?set API_TOKEN_SECRET in .env}

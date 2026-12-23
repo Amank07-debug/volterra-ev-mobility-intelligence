@@ -1,0 +1,88 @@
+// =============================================================================
+// VOLTERRA — DAX measures (Power BI semantic model)
+// Every measure mirrors a KPI in docs/DATA_DICTIONARY.md and the API's
+// src/backend/app/kpis.py — same name, same formula. Put them in a dedicated
+// "_Measures" table (Enter data → empty table) and organise with display folders.
+// Requires: dim_date marked as date table (Table tools → Mark as date table → full_date).
+// =============================================================================
+
+// ---------------------------------------------------------------- Operations
+Total Trips = COUNTROWS ( fact_trips )
+Completed Trips = CALCULATE ( [Total Trips], fact_trips[status] = "completed" )
+Cancelled Trips = CALCULATE ( [Total Trips], fact_trips[status] = "cancelled" )
+Total Passengers = SUM ( fact_trips[passengers_count] )
+Avg Occupancy % = AVERAGE ( fact_trips[occupancy_rate] ) / 100            // format as %
+Delayed Trips = CALCULATE ( [Total Trips], fact_trips[delay_minutes] > 0 )
+Delay Rate % = DIVIDE ( [Delayed Trips], [Total Trips] )
+On-Time Rate % = DIVIDE ( CALCULATE ( [Total Trips], fact_trips[delay_minutes] = 0 ), [Total Trips] )
+Avg Delay (min) = AVERAGE ( fact_trips[delay_minutes] )
+Total Bookings = COUNTROWS ( fact_bookings )
+Cancelled Bookings = CALCULATE ( [Total Bookings], fact_bookings[booking_status] = "cancelled" )
+Cancellation Rate % = DIVIDE ( [Cancelled Bookings], [Total Bookings] )
+
+// ---------------------------------------------------------------- Finance
+Total Revenue = SUM ( fact_trips[revenue] )
+Operating Cost = SUM ( fact_trips[operating_cost] )
+Contribution = [Total Revenue] - [Operating Cost]
+Profitability % = DIVIDE ( [Contribution], [Total Revenue] )
+Total KM = SUM ( fact_trips[distance_km] )
+Revenue per KM = DIVIDE ( [Total Revenue], [Total KM] )
+Cost per KM = DIVIDE ( [Operating Cost], [Total KM] )
+Revenue PY = CALCULATE ( [Total Revenue], SAMEPERIODLASTYEAR ( dim_date[full_date] ) )
+Revenue YoY % = DIVIDE ( [Total Revenue] - [Revenue PY], [Revenue PY] )
+Revenue MTD = TOTALMTD ( [Total Revenue], dim_date[full_date] )
+Revenue YTD = TOTALYTD ( [Total Revenue], dim_date[full_date] )
+Route Profitability = [Contribution]                                       // use with dim_route in context
+
+// ---------------------------------------------------------------- Fleet
+Total Buses = COUNTROWS ( dim_bus )
+Active Buses = CALCULATE ( [Total Buses], dim_bus[status] = "active" )
+Fleet Availability % = DIVIDE ( [Active Buses], [Total Buses] )
+Buses Operated = DISTINCTCOUNT ( fact_trips[bus_id] )
+KM per Bus = DIVIDE ( [Total KM], [Buses Operated] )
+Bus Days Operated =
+    COUNTROWS ( SUMMARIZE ( fact_trips, fact_trips[bus_id], fact_trips[date_id] ) )
+Fleet Utilization % =
+    // bus-days with >= 1 trip / (non-retired buses x days in context) — same as /v1/fleet/availability
+    VAR _days = COUNTROWS ( dim_date )
+    VAR _buses = CALCULATE ( [Total Buses], dim_bus[status] <> "retired" )
+    RETURN DIVIDE ( [Bus Days Operated], _buses * _days )
+Energy per KM =
+    CALCULATE ( AVERAGE ( fact_energy[energy_per_km] ), fact_energy[charging_status] = "discharging" )
+Maintenance Events = COUNTROWS ( fact_maintenance )
+Total Downtime (hrs) = SUM ( fact_maintenance[hours_downtime] )
+Maintenance Cost = SUM ( fact_maintenance[cost] )
+Maintenance per 100 Buses = DIVIDE ( [Maintenance Events], [Total Buses] ) * 100
+Avg Battery Health % = AVERAGE ( dim_bus[battery_health] ) / 100
+
+// ---------------------------------------------------------------- Energy
+Total Energy (kWh) =
+    CALCULATE ( SUM ( fact_energy[kwh_consumed] ), fact_energy[charging_status] = "discharging" )
+Energy Charged (kWh) =
+    CALCULATE ( SUM ( fact_energy[kwh_consumed] ), fact_energy[charging_status] = "charging" )
+Charging Sessions = CALCULATE ( COUNTROWS ( fact_energy ), fact_energy[charging_status] = "charging" )
+Avg Charging Duration (min) =
+    CALCULATE ( AVERAGE ( fact_energy[charging_duration_minutes] ), fact_energy[charging_status] = "charging" )
+Energy Rate per kWh = 0.14                                               // $ — keep in sync with the API
+Energy Cost = [Energy Charged (kWh)] * [Energy Rate per kWh]
+Energy Cost per KM = DIVIDE ( [Energy Cost], [Total KM] )
+
+// ---------------------------------------------------------------- Customers
+Total Customers = COUNTROWS ( dim_customer )
+New Customers = CALCULATE ( [Total Customers], dim_customer[customer_segment] = "new" )
+Repeat Customers = CALCULATE ( [Total Customers], dim_customer[repeat_customer] = TRUE () )
+Repeat Customer % = DIVIDE ( [Repeat Customers], [Total Customers] )
+Avg Booking Value = AVERAGE ( fact_bookings[booking_value] )
+Customer Lifetime Value = AVERAGE ( dim_customer[lifetime_value] )
+Revenue per Customer = AVERAGE ( dim_customer[total_spent] )
+Trip Frequency = AVERAGE ( dim_customer[total_bookings] )
+Active Customers = DISTINCTCOUNT ( fact_bookings[customer_id] )
+
+// ---------------------------------------------------------------- ML Intelligence
+High Risk Buses = CALCULATE ( COUNTROWS ( ml_maintenance_risk ), ml_maintenance_risk[risk_level] = "HIGH" )
+Avg Maintenance Probability = AVERAGE ( ml_maintenance_risk[probability] )
+Avg Health Score = AVERAGE ( ml_maintenance_risk[health_score] )
+Energy Anomalies = COUNTROWS ( ml_energy_anomalies )
+High Severity Anomalies = CALCULATE ( [Energy Anomalies], ml_energy_anomalies[severity] = "HIGH" )
+Anomaly Rate % =
+    DIVIDE ( [Energy Anomalies], CALCULATE ( COUNTROWS ( fact_energy ), fact_energy[charging_status] = "discharging" ) )

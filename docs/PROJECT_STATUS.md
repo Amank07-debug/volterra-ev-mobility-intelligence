@@ -1,94 +1,37 @@
 # PROJECT STATUS
 
-## Current Phase: Foundation & Data Layer
+## Current Phase: v1.0 complete
 
-### Current Task: Initialize PostgreSQL and synthetic data pipeline
+All seven roadmap phases are implemented and verified locally (2026-12-23).
 
-Repository bootstrapping is complete. Documentation foundation is finished; now moving to database setup and synthetic data generation.
+| Phase | Status | Evidence |
+|---|---|---|
+| 1. Foundation & data layer | ✅ Done | Schema loads with FKs/CHECKs enforced; dev dataset (1.34M rows) passes 123/123 validator checks; loader verifies counts |
+| 2. Backend API | ✅ Done | 52 endpoints; every endpoint smoke-tested against the dev DB; API integration tests assert KPI values equal Data Dictionary SQL |
+| 3. Machine learning | ✅ Done | 3 models trained and compared with baselines on chronological splits; outputs in ML tables; `docs/ML_RESULTS.md` |
+| 4. Analytics frontend | ✅ Done | Next.js `/app` with 11 sections, global date filter, CSV export, dark mode |
+| 5. Cinematic public site | ✅ Done | `/` with 3D/2D hero, network map, live stats, Ask VOLTERRA |
+| 6. Power BI + AI Analyst | ✅ Done (Power BI: source files) | Grounded analyst with evidence + executed query; DAX/M/theme/build guide — the `.pbix` itself must be built in Power BI Desktop |
+| 7. Docker, CI, docs | ✅ Done | Compose (dev/prod), Dockerfiles, GitHub Actions, docs updated |
 
-### Completed Recently
+### Verification snapshot (dev profile)
 
-- Repository structure created
-- README.md initialized
-- Project directory skeleton created
-- Complete documentation foundation created:
-  - PRD.md (product concept, features, scope)
-  - ARCHITECTURE.md (system design, star schema, technology stack)
-  - DATABASE_SCHEMA.md (ERD, table definitions, relationships, indexing)
-  - DATA_DICTIONARY.md (field definitions, KPI definitions, evidence anchoring)
-  - ML.md (ML approach, models, feature engineering, pipeline)
-  - POWER_BI.md (semantic model, DAX measures, reports)
-  - UI_UX.md (design principles, navigation, responsive behavior)
-  - API.md (FastAPI endpoint specifications, health check)
-  - DEPLOYMENT.md (deployment strategy, CI/CD, monitoring)
-  - TESTING.md (testing strategy, test categories, coverage targets)
-  - .env.example (environment variable reference)
-  - docs/ADR/ (8 architectural decision records)
-  - CHANGELOG.md
-  - DECISIONS.md
+- Operations: occupancy 51.2%, on-time 74.9%, booking cancellations 2.2%, margin 41.3%, energy 1.52 kWh/km.
+- Tests: 97 passed (`pytest` with `TEST_DATABASE_URL`).
+- ML (test split): demand MAE −21% vs persistence, 97% interval coverage; maintenance ROC-AUC 0.645 vs 0.589 baseline;
+  anomaly F1 0.98 vs injected truth.
 
-### In Progress
+### Known Issues / limitations
 
-- Initializing PostgreSQL schema with initial domain entities
+- Synthetic data is cleaner than reality; ML numbers are an upper bound on real-world performance.
+- Demand: LightGBM ties linear regression (planned >15% gain not reached); see ML.md implementation notes.
+- Maintenance alerts at the 0.70 threshold have high precision (0.73) but low recall (0.16); the ranking is the useful signal.
+- `.pbix` not committed (binary); `docker compose` stack written but not run in this environment (no Docker available here).
 
-### Known Issues
+### Next Recommended Tasks
 
-- None at this time. Repository is empty and being bootstrapped.
-
-### Next Recommended Task
-
-1. Initialize PostgreSQL schema with initial domain entities
-2. Build reproducible synthetic data generator
-3. Create initial analytics queries and validation tests
-
-### Roadmap
-
-- **Phase 1: Foundation & Data Layer** (Current)
-  - Documentation foundation
-  - PostgreSQL setup
-  - Initial schema
-  - Synthetic data generator
-  - Validation and seed process
-  - Initial analytics queries
-  - Tests
-
-- **Phase 2: Backend API**
-  - FastAPI application structure
-  - Core analytics endpoints
-  - Pagination, filters, error handling
-  - API documentation
-  - Unit and API tests
-
-- **Phase 3: ML Intelligence**
-  - Demand forecasting
-  - Predictive maintenance
-  - Energy anomaly detection
-  - Model artifacts and inference
-
-- **Phase 4: Frontend Analytics Application**
-  - Design system
-  - Core navigation pages
-  - Interactive mobility map
-  - Data visualizations
-  - Responsive and accessible UI
-
-- **Phase 5: Cinematic Public Website**
-  - Landing page narrative
-  - 3D/WebGL elements
-  - Cinematic transitions
-  - Performance optimization
-
-- **Phase 6: Power BI & AI Analyst**
-  - Power BI semantic model
-  - DAX measures
-  - AI-assisted analytics
-
-- **Phase 7: Deployment & Polish**
-  - Docker configuration
-  - Deployment documentation
-  - Performance tuning
-  - Final QA and documentation
+See [CURRENT_TASK.md](./CURRENT_TASK.md).
 
 ## Last Updated
 
-2026-09-09
+2026-12-23

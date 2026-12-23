@@ -219,6 +219,29 @@ Beyond unit tests, the following are validated continuously:
 - **ML baseline comparison**: Models must beat at least one baseline
 - **Documentation sync**: Any new endpoint or KPI triggers a documentation update requirement
 
+## Running the Tests (v1.0)
+
+```bash
+pip install -r requirements-dev.txt
+# Unit tests (data quality, generator determinism) run without a database:
+pytest tests/unit
+# Integration tests (schema, API, ML pipeline) need an empty PostgreSQL database they can reset:
+export TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/volterra_test
+pytest
+```
+
+The session fixtures generate the `test` profile (6 months, 15 buses), load it, train all three models into a temp dir
+and start the API in-process with caching and auth disabled. ~30 s end to end; 97 tests.
+
+| Suite | File | Covers |
+|---|---|---|
+| Data quality | `tests/unit/test_data_quality.py` | 123 validator checks pass, determinism (same seed ⇒ identical files), validator catches broken data |
+| Schema | `tests/integration/test_database.py` | documented columns exist, every FK indexed & enforced, MV refresh equals facts, every reference query runs |
+| API | `tests/integration/test_api.py` | every endpoint returns the envelope, KPI values equal the Data Dictionary SQL, filters, pagination, 404/422 shapes, sort whitelist, auth, grounded AI analyst, `/metrics` |
+| ML | `tests/integration/test_ml_pipeline.py` | no leakage (encodings on train only; maintenance features unchanged when future data is removed), models beat baselines, anomaly recall, health score monotonicity |
+
+Frontend: `npm run lint` and `npm run build` in `src/frontend` (type-check). CI runs everything in `.github/workflows/ci.yml`.
+
 ## Last Updated
 
-2026-09-09
+2026-12-23 — v1.0 implementation

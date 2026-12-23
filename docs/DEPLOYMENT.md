@@ -176,6 +176,30 @@ Pipeline steps:
 - Frontend: Rollback previous deployment on Vercel
 - ML Models: Rollback to previous artifact version
 
+## Implementation (v1.0)
+
+| File | Purpose |
+|---|---|
+| `docker-compose.yml` | `db` (PostgreSQL 16), `seed` (one-shot pipeline: generate → validate → load → train, skipped when already seeded), `api`, `web`, `pgadmin` (`--profile admin`) |
+| `docker-compose.prod.yml` | Override: no published DB/API ports, required `API_TOKEN_SECRET`, restart policies, `full` data profile |
+| `infra/api.Dockerfile` | Python 3.11 slim image for the API and pipeline (non-root, healthcheck) |
+| `src/frontend/Dockerfile` | Multi-stage Next.js standalone image |
+| `.github/workflows/ci.yml` | ruff + pytest (with a Postgres service) + frontend lint/build + docker build |
+| `scripts/run_pipeline.py` | The pipeline as one command (`--if-empty`, `--skip-ml`, `--profile`) |
+
+```bash
+cp .env.example .env            # optional; defaults work locally
+docker compose up --build       # first run seeds the dev dataset and trains models (~3–4 min)
+# web: http://localhost:3000   API docs: http://localhost:8000/docs   metrics: http://localhost:8000/metrics
+docker compose --profile admin up pgadmin   # http://localhost:5050
+```
+
+Production: `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build` with a real `.env`.
+For the cloud mapping above, build `infra/api.Dockerfile` for Fly.io/Railway, deploy `src/frontend` to Vercel with
+`BACKEND_URL` + `API_TOKEN` set as server-side env vars, and run `scripts/run_pipeline.py` from a scheduled job against the
+managed database. Variables added in v1.0: `CACHE_TTL_SECONDS`, `ANTHROPIC_API_KEY`, `AI_ANALYST_MODEL`, `VOLTERRA_DATA_PROFILE`,
+`BACKEND_URL`, `API_TOKEN` (see `.env.example`). `scripts/train_ml_models.py` in the plan above is `python -m volterra_ml.train`.
+
 ## Last Updated
 
-2026-09-09
+2026-12-23 — v1.0 implementation

@@ -482,6 +482,76 @@ All endpoints emit Prometheus metrics at `/metrics`. Key metrics tracked:
 - Database query performance
 - ML model inference latency
 
+## Endpoint Index (v1.0, generated from OpenAPI)
+
+Interactive docs: `/docs` (Swagger) and `/redoc`. All endpoints except `/v1/health` require `Authorization: Bearer <API_TOKEN_SECRET>`
+when auth is enabled. Most analytics endpoints accept `start_date`, `end_date`, `route_id`, `depot_id`, `bus_id`; responses are
+`{"data": ..., "pagination": {limit, offset, total} | null, "meta": {"period": ...}}`. Analytics queries are cached in-process for
+`CACHE_TTL_SECONDS`. Request IDs are returned in `x-request-id`; Prometheus metrics at `/metrics`.
+
+| Area | Method | Path | Summary | Query parameters |
+|---|---|---|---|---|
+| Health | GET | `/v1/health` | Health check (no auth) | — |
+| Meta | GET | `/v1/meta` | Data range, entity counts, model versions, feature flags | — |
+| Meta | GET | `/v1/meta/filters` | Values for filter dropdowns | — |
+| Meta | GET | `/v1/meta/kpis` | KPI catalog: definitions and source columns | — |
+| Operations | GET | `/v1/operations/daily-trends` | Daily operational trends (paginated) | start_date, end_date, route_id, depot_id, bus_id, limit, offset |
+| Operations | GET | `/v1/operations/delay-distribution` | Histogram of delay minutes for delayed trips | start_date, end_date, route_id, depot_id, bus_id |
+| Operations | GET | `/v1/operations/heatmap` | Average occupancy by weekday x hour | start_date, end_date, route_id, depot_id, bus_id |
+| Operations | GET | `/v1/operations/hourly-profile` | Trips, occupancy and delays by hour of day | start_date, end_date, route_id, depot_id, bus_id |
+| Operations | GET | `/v1/operations/status-breakdown` | Trip count by status | start_date, end_date, route_id, depot_id, bus_id |
+| Operations | GET | `/v1/operations/summary` | High-level operational summary | start_date, end_date, route_id, depot_id, bus_id |
+| Operations | GET | `/v1/overview/kpis` | Headline KPIs with period-over-period change | start_date, end_date, route_id, depot_id, bus_id |
+| Operations | GET | `/v1/overview/monthly` | Monthly revenue, trips and passengers | start_date, end_date, route_id, depot_id, bus_id |
+| Routes | GET | `/v1/routes` | List routes | is_active, search, limit, offset |
+| Routes | GET | `/v1/routes/network` | Depots and routes with their primary depot, for the network map | start_date, end_date, route_id, depot_id, bus_id |
+| Routes | GET | `/v1/routes/performance` | Every route with KPIs (sortable) | sort, order, start_date, end_date, route_id, depot_id, bus_id |
+| Routes | GET | `/v1/routes/{route_id}/analytics` | Route-level analytics | start_date, end_date |
+| Routes | GET | `/v1/routes/{route_id}/delays` | Most delayed trips on a route | start_date, end_date, limit, offset |
+| Routes | GET | `/v1/routes/{route_id}/hourly` | Route occupancy by weekday x hour | start_date, end_date |
+| Routes | GET | `/v1/routes/{route_id}/trends` | Route demand and revenue over time | grain, start_date, end_date |
+| Fleet | GET | `/v1/fleet/availability` | Fleet availability and utilisation | start_date, end_date, route_id, depot_id, bus_id |
+| Fleet | GET | `/v1/fleet/buses` | List buses with status, health and risk | status, search, band, sort, order, start_date, end_date, route_id, depot_id, bus_id, limit, offset |
+| Fleet | GET | `/v1/fleet/composition` | Fleet mix by bus type | — |
+| Fleet | GET | `/v1/fleet/maintenance` | Maintenance events (paginated) | severity, issue_type, start_date, end_date, route_id, depot_id, bus_id, limit, offset |
+| Fleet | GET | `/v1/fleet/maintenance/summary` | Maintenance by issue type and month | start_date, end_date, route_id, depot_id, bus_id |
+| Fleet | GET | `/v1/fleet/{bus_id}/health` | Detailed health report for one bus | start_date, end_date |
+| Fleet | GET | `/v1/fleet/{bus_id}/timeseries` | Daily km, trips and energy/km for one bus | start_date, end_date |
+| Fleet | GET | `/v1/fleet/{bus_id}/trips` | Recent trips for one bus | start_date, end_date, limit, offset |
+| Depots | GET | `/v1/depots` | All depots with operational and charging KPIs | start_date, end_date, route_id, depot_id, bus_id |
+| Depots | GET | `/v1/depots/{depot_id}` | One depot: KPIs, charging profile, buses | start_date, end_date |
+| Customers | GET | `/v1/customers/analytics` | Customer intelligence metrics | start_date, end_date, route_id, depot_id, bus_id |
+| Customers | GET | `/v1/customers/monthly` | Active, new and returning customers per month | start_date, end_date, route_id, depot_id, bus_id |
+| Customers | GET | `/v1/customers/payment-methods` | Bookings by payment method | start_date, end_date, route_id, depot_id, bus_id |
+| Customers | GET | `/v1/customers/rfm` | RFM segmentation (quintile scores) | — |
+| Customers | GET | `/v1/customers/segments` | KPIs by customer segment | — |
+| Customers | GET | `/v1/customers/top` | Top customers by lifetime value | segment, limit, offset |
+| Finance | GET | `/v1/finance/by-segment` | Revenue and profitability by route demand tier and difficulty | start_date, end_date, route_id, depot_id, bus_id |
+| Finance | GET | `/v1/finance/monthly` | Monthly revenue, cost and contribution | start_date, end_date, route_id, depot_id, bus_id |
+| Finance | GET | `/v1/finance/revenue-yoy` | Monthly revenue with year-over-year change | start_date, end_date, route_id, depot_id, bus_id |
+| Finance | GET | `/v1/finance/summary` | Financial overview | start_date, end_date, route_id, depot_id, bus_id |
+| Energy | GET | `/v1/energy/analytics` | Energy analytics summary | start_date, end_date, route_id, depot_id, bus_id |
+| Energy | GET | `/v1/energy/anomalies` | Energy anomaly detection results | severity, start_date, end_date, route_id, depot_id, bus_id, limit, offset |
+| Energy | GET | `/v1/energy/by-bus-type` | Energy efficiency by bus model | start_date, end_date, route_id, depot_id, bus_id |
+| Energy | GET | `/v1/energy/daily` | Daily energy consumption and efficiency | start_date, end_date, route_id, depot_id, bus_id |
+| Energy | GET | `/v1/energy/hourly` | Charging and consumption by hour of day | start_date, end_date, route_id, depot_id, bus_id |
+| Energy | GET | `/v1/energy/stations` | Charging station utilisation | start_date, end_date, route_id, depot_id, bus_id, limit, offset |
+| ML Intelligence | GET | `/v1/ml/demand-forecast` | Hourly passenger demand forecast by route | date, route_id, limit, offset |
+| ML Intelligence | GET | `/v1/ml/demand-forecast/backtest` | Forecast vs actual on the held-out test period | route_id |
+| ML Intelligence | GET | `/v1/ml/demand-forecast/daily` | Network-level daily demand forecast for the next N days | start, days, route_id |
+| ML Intelligence | GET | `/v1/ml/maintenance-risk` | Predictive maintenance risk scores | threshold, risk_level, limit, offset |
+| ML Intelligence | GET | `/v1/ml/models` | Model cards: metrics vs baselines, features, limitations | — |
+| AI Analyst | POST | `/v1/ai-analyst/query` | Answer a natural-language question from project data | — |
+| AI Analyst | GET | `/v1/ai-analyst/suggestions` | Example questions | — |
+
+**AI Analyst.** `POST /v1/ai-analyst/query` body `{"question": "...", "context": {"start_date": null, "end_date": null}}` returns
+`answer`, `evidence[]` (metric, value, unit, source_table, source_column, definition, date_range), `rows`, `confidence`,
+`query_executed` (the exact SQL, parameters inlined for display) and `interpretation` (the validated plan). The question is
+interpreted by Claude (`AI_ANALYST_MODEL`, structured output against a fixed plan schema) when `ANTHROPIC_API_KEY` is set, otherwise by a
+rule-based parser. Either way the plan is validated against whitelists, SQL is assembled only from vetted KPI fragments
+with bound parameters, and the answer text is rendered from returned rows — the model never writes SQL or numbers (ADR-008).
+Relative dates ("last week") are anchored to the last date with data.
+
 ## Last Updated
 
-2026-09-09
+2026-12-23 — v1.0 implementation
