@@ -265,6 +265,29 @@ Severity: MEDIUM (rolling 30-day z-score: 2.1)
 - **Model artifacts**: Saved with timestamp and metric snapshot
 - **Data snapshots**: Training data exported with model for audit
 
+## Implementation Notes (v1.0)
+
+Code: `src/ml/volterra_ml/` (`demand.py`, `maintenance.py`, `anomaly.py`, `health.py`, `train.py`).
+Run: `python -m volterra_ml.train` (or `scripts/run_pipeline.py`). Results with numbers: `docs/ML_RESULTS.md` (generated).
+
+Deviations from the plan above, and why:
+
+- **Demand target** is passengers per route × date × service hour (05–23), zero-filled, rather than bookings — passengers
+  include walk-ons and are what capacity planning needs.
+- **No lag features in the demand model.** The API forecasts arbitrary future dates; lag features would need recursive
+  forecasting. Instead the model uses calendar features + target-encoded route/hour/weekday profiles fitted on the training
+  split only. Naive lag baselines (persistence, seasonal-naive 7d) are still evaluated. Linear regression was selected
+  because LightGBM did not beat it on validation MAE — the ">15% vs linear regression" target is therefore not met and is reported as such.
+- **Prediction intervals** come from LightGBM quantile models (5% / 95%) regardless of which point model wins.
+- **Maintenance** is trained on weekly bus snapshots with a 30-day label horizon; features only use data up to the snapshot
+  (tested in `tests/integration/test_ml_pipeline.py`). `battery_health` has no history in the schema, so the current value is used.
+- **Health Score** (0–100) is a transparent composite of battery health, energy ratio vs bus-type median, 90-day downtime and
+  km since maintenance (`volterra_ml/health.py`), shared by the API and ML. Bands: ≥ 75 healthy, ≥ 55 attention, else action required.
+- **Anomaly detection** is evaluated against anomalies injected by the generator (`data/_truth/`). The statistical threshold
+  (bus-type × route baseline) beat Isolation Forest and a rolling baseline on F1 and was selected.
+- **Outputs** are written to `ml_model_registry`, `ml_maintenance_risk`, `ml_energy_anomalies`; demand forecasts are computed on request
+  from `models/demand_model.joblib`.
+
 ## Last Updated
 
-2026-09-09
+2026-12-23 — v1.0 implementation

@@ -1,0 +1,149 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ---------- Layer B (analytics app) tokens: light ---------- */
+:root {
+  --bg: #fafafa;
+  --surface: #ffffff;
+  --surface-2: #f4f4f5;
+  --ink: #212121;
+  --muted: #5f6368;
+  --line: #e7e7e7;
+  --line-strong: #c9c9c9;
+  /* text-safe accent: brand green darkened for 4.5:1 on white */
+  --accent: #047a48;
+  --accent-soft: #e3f6ec;
+  --accent-fill: #00ff88;
+  --focus: #0a66c2;
+  --good: #0a7d1f;
+  --warn: #8a5a00;
+  --bad: #c62828;
+}
+.dark {
+  --bg: #0c0e10;
+  --surface: #161a1d;
+  --surface-2: #1d2226;
+  --ink: #eeeeee;
+  --muted: #a1a8ae;
+  --line: #2a3035;
+  --line-strong: #3c444a;
+  --accent: #00ff88;
+  --accent-soft: #0f2a1d;
+  --accent-fill: #00ff88;
+  --focus: #7cc4ff;
+  --good: #53c556;
+  --warn: #fbb315;
+  --bad: #ff7b7b;
+}
+
+@theme {
+  --breakpoint-desk: 90rem;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-fill: var(--accent-fill);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-volt: #00ff88;
+  --color-cyan: #00ffff;
+  --color-lime: #ccff33;
+  --color-void: #050505;
+  --font-sans: var(--font-inter), system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: var(--font-grotesk), var(--font-inter), system-ui, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+body {
+  font-family: var(--font-sans);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.landing :focus-visible {
+  outline-color: #00ffff;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Recharts: recessive chrome */
+.recharts-cartesian-axis-tick-value {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.recharts-surface:focus,
+.recharts-wrapper:focus {
+  outline: none;
+}
+
+/* Skeleton shimmer */
+@keyframes shimmer {
+  0% { background-position: -400px 0; }
+  100% { background-position: 400px 0; }
+}
+.skeleton {
+  background: linear-gradient(90deg, var(--surface-2) 0%, var(--line) 50%, var(--surface-2) 100%);
+  background-size: 800px 100%;
+  animation: shimmer 1.4s linear infinite;
+  border-radius: 6px;
+}
+
+/* Landing glow helpers */
+.glow-text {
+  text-shadow: 0 0 24px rgba(0, 255, 136, 0.35);
+}
+.grain {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 3px 3px;
+}
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.pulse-dot {
+  animation: pulse-dot 1.8s ease-in-out infinite;
+}
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: none; }
+}
+.reveal {
+  opacity: 0;
+}
+.reveal.in {
+  animation: fade-up 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .reveal { opacity: 1; }
+}

@@ -84,6 +84,26 @@ Every KPI above must reference its source table and column. No metric should be 
 
 **Example**: If `revenue` is defined as `SUM(revenue) FROM fact_trips` in the Power BI layer, the same definition must apply to the FastAPI `/api/finance` endpoint and the frontend analytics page.
 
+## Implementation Notes (v1.0)
+
+The executable definitions live in `src/backend/app/kpis.py` (API), `scripts/analytics_queries.sql` (reference SQL) and
+`src/powerbi/measures.dax` (Power BI). `GET /v1/meta/kpis` returns the catalog with formula and source column. Where the
+table above was ambiguous, v1.0 resolves it as follows:
+
+| KPI | Resolution |
+|---|---|
+| trips | `total_trips` = all trip rows; `completed_trips` = `status = 'completed'` (the definition above). Both are shown; rates (delay, on-time, occupancy) use all trips. |
+| cancellations | Two KPIs: `cancelled_trips` (`fact_trips.status`) and `cancelled_bookings` / `cancellation_rate_pct` (`fact_bookings.booking_status`). |
+| operations utilization | Fleet utilization = bus-days with ≥ 1 trip ÷ (non-retired buses × days in period) × 100 (`/v1/fleet/availability`). "km per bus" is reported separately as `km_per_bus`. |
+| energy/km, total_energy | Computed on **discharge** rows only (`charging_status = 'discharging'`); charging rows record energy put *into* the battery (`energy_charged_kwh`) and have `energy_per_km = 0`. |
+| energy_cost | `energy_charged_kwh × $0.14/kWh` (fixed synthetic tariff, returned as `energy_rate_per_kwh`). |
+| operating_cost | New column `fact_trips.operating_cost` (distance × cost/km × route difficulty × noise). |
+| revenue | `fact_trips.revenue` = booked fares + walk-on fares, so it is ≥ the sum of `fact_bookings.booking_value` for the trip. `booking_revenue` is the booked part only. |
+| retention | `repeat_customer = TRUE` share of customers; `repeat_customer` means ≥ 2 non-cancelled bookings. |
+| RFM_score | Quintile scores (1–5) of days since last booking, booking count and spend, from `fact_bookings` (`/v1/customers/rfm`). |
+| demand_forecast_accuracy | Reported at network/day level as `100 − WAPE` on the test split (`docs/ML_RESULTS.md`). |
+| anomaly_severity | `anomaly_factor = actual / expected energy_per_km`; severity HIGH ≥ 1.5, MEDIUM ≥ 1.3, else LOW. |
+
 ## Last Updated
 
-2026-09-09
+2026-12-23 — v1.0 implementation

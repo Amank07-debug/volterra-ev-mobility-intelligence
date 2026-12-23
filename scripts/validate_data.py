@@ -1,475 +1,296 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python
 """
-VOLTERRA Data Validation Script
+Validate generated VOLTERRA CSVs before loading (docs/TESTING.md §2).
 
-Validates synthetic data against DATA_DICTIONARY.md definitions and
-ensures data quality, referential integrity, and schema compliance.
-Follows DATA_DICTIONARY.md for KPI definitions and evidence anchoring.
+Checks: required columns, nullability, value domains & ranges, primary-key
+uniqueness (grain), referential integrity, cross-table consistency, KPI sanity
+ranges and the presence of the behavioural patterns the platform relies on
+(rush hours, weekday/weekend, seasonality, wear -> maintenance).
+
+    python scripts/validate_data.py                 # validates ./data
+    python scripts/validate_data.py --data-dir data_test --json report.json
+Exit code 0 = all checks passed, 1 = at least one failure.
 """
+from __future__ import annotations
 
-import pandas as pd
-import numpy as np
-import os
-from pathlib import Path
-from typing import Dict, List, Tuple
+import argparse
 import json
-from datetime import datetime, timedelta
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+SCHEMA: dict[str, dict] = {
+    "dim_depot": {"pk": "depot_id", "not_null": ["depot_id", "depot_code", "depot_name", "location_lat", "location_lng", "capacity", "current_bus_count", "has_charging", "charging_ports", "operational"]},
+    "dim_bus": {"pk": "bus_id", "not_null": ["bus_id", "bus_code", "bus_type", "manufacturer", "purchase_date", "battery_capacity_kwh", "current_mileage", "battery_health", "status", "depot_id"]},
+    "dim_route": {"pk": "route_id", "not_null": ["route_id", "route_code", "route_name", "origin", "destination", "distance_km", "difficulty_level", "typical_demand", "is_active"]},
+    "dim_customer": {"pk": "customer_id", "not_null": ["customer_id", "first_name", "last_name", "email", "customer_segment", "registration_date", "total_bookings", "total_spent", "lifetime_value", "repeat_customer", "churn_risk"]},
+    "dim_date": {"pk": "date_id", "not_null": ["date_id", "full_date", "day_of_week", "day_of_week_num", "week_of_year", "month", "month_name", "quarter", "year", "is_weekend", "is_peak_hour", "season", "holiday_flag"]},
+    "dim_time": {"pk": "time_id", "not_null": ["time_id", "hour", "minute", "period", "is_peak"]},
+    "fact_trips": {"pk": "trip_id", "not_null": ["trip_id", "route_id", "bus_id", "depot_id", "date_id", "time_id", "distance_km", "duration_minutes", "passengers_count", "occupancy_rate", "status", "delay_minutes", "revenue", "operating_cost", "fuel_energy_kwh"]},
+    "fact_energy": {"pk": "energy_id", "not_null": ["energy_id", "trip_id", "bus_id", "date_id", "time_id", "kwh_consumed", "energy_per_km", "charging_status", "battery_level_before", "battery_level_after"]},
+    "fact_maintenance": {"pk": "maintenance_id", "not_null": ["maintenance_id", "bus_id", "date_id", "issue_type", "severity", "description", "cost", "hours_downtime", "resolution_status"]},
+    "fact_bookings": {"pk": "booking_id", "not_null": ["booking_id", "trip_id", "customer_id", "bus_id", "route_id", "depot_id", "date_id", "time_id", "booking_value", "booking_status", "booking_timestamp", "seats_booked", "payment_method"]},
+}
+DOMAINS = {
+    ("dim_bus", "status"): {"active", "maintenance", "retired"},
+    ("dim_route", "difficulty_level"): {"easy", "moderate", "hard"},
+    ("dim_route", "typical_demand"): {"low", "medium", "high", "very_high"},
+    ("dim_customer", "customer_segment"): {"frequent", "occasional", "new", "corporate"},
+    ("dim_customer", "churn_risk"): {"low", "medium", "high"},
+    ("dim_date", "season"): {"spring", "summer", "autumn", "winter"},
+    ("dim_time", "period"): {"morning_rush", "midday", "evening_rush", "off_peak"},
+    ("fact_trips", "status"): {"completed", "in_progress", "cancelled", "delayed"},
+    ("fact_energy", "charging_status"): {"charging", "discharging", "idle"},
+    ("fact_maintenance", "issue_type"): {"brake", "battery", "motor", "tire", "electrical", "other"},
+    ("fact_maintenance", "severity"): {"low", "medium", "high", "critical"},
+    ("fact_maintenance", "resolution_status"): {"pending", "in_progress", "resolved", "escalated"},
+    ("fact_bookings", "booking_status"): {"confirmed", "cancelled", "completed"},
+    ("fact_bookings", "payment_method"): {"card", "cash", "digital_wallet"},
+}
+RANGES = {
+    ("dim_bus", "battery_health"): (0, 100),
+    ("dim_date", "month"): (1, 12),
+    ("dim_time", "hour"): (0, 23),
+    ("fact_trips", "occupancy_rate"): (0, 100),
+    ("fact_trips", "distance_km"): (0, 200),
+    ("fact_trips", "delay_minutes"): (0, 600),
+    ("fact_trips", "revenue"): (0, None),
+    ("fact_trips", "operating_cost"): (0, None),
+    ("fact_trips", "passengers_count"): (0, 200),
+    ("fact_energy", "battery_level_before"): (0, 100),
+    ("fact_energy", "battery_level_after"): (0, 100),
+    ("fact_energy", "kwh_consumed"): (0, None),
+    ("fact_energy", "energy_per_km"): (0, 10),
+    ("fact_maintenance", "cost"): (0, None),
+    ("fact_maintenance", "hours_downtime"): (0, 2000),
+    ("fact_bookings", "booking_value"): (0, None),
+    ("fact_bookings", "seats_booked"): (1, 10),
+    ("dim_customer", "total_spent"): (0, None),
+}
+FOREIGN_KEYS = [
+    ("dim_bus", "depot_id", "dim_depot"),
+    ("fact_trips", "route_id", "dim_route"), ("fact_trips", "bus_id", "dim_bus"),
+    ("fact_trips", "depot_id", "dim_depot"), ("fact_trips", "date_id", "dim_date"), ("fact_trips", "time_id", "dim_time"),
+    ("fact_energy", "trip_id", "fact_trips"), ("fact_energy", "bus_id", "dim_bus"),
+    ("fact_energy", "date_id", "dim_date"), ("fact_energy", "time_id", "dim_time"),
+    ("fact_maintenance", "bus_id", "dim_bus"), ("fact_maintenance", "date_id", "dim_date"),
+    ("fact_bookings", "trip_id", "fact_trips"), ("fact_bookings", "customer_id", "dim_customer"),
+    ("fact_bookings", "bus_id", "dim_bus"), ("fact_bookings", "route_id", "dim_route"),
+    ("fact_bookings", "depot_id", "dim_depot"), ("fact_bookings", "date_id", "dim_date"),
+    ("fact_bookings", "time_id", "dim_time"),
+]
+BOOKING_COLS = ["booking_id", "trip_id", "customer_id", "bus_id", "route_id", "depot_id", "date_id", "time_id",
+                "booking_value", "booking_status", "seats_booked", "payment_method", "booking_timestamp"]
+
+
+@dataclass
+class Check:
+    category: str
+    name: str
+    passed: bool
+    detail: str = ""
+
+
+@dataclass
+class Report:
+    checks: list[Check] = field(default_factory=list)
+
+    def add(self, category: str, name: str, passed: bool, detail: str = "") -> None:
+        self.checks.append(Check(category, name, bool(passed), detail))
+
+    @property
+    def ok(self) -> bool:
+        return all(c.passed for c in self.checks)
+
+    @property
+    def failures(self) -> list[Check]:
+        return [c for c in self.checks if not c.passed]
 
 
 class DataValidator:
-    def __init__(self, data_dir: str = "data"):
+    def __init__(self, data_dir: str | Path = "data"):
         self.data_dir = Path(data_dir)
-        self.errors = []
-        self.warnings = []
-        self.passed_checks = []
+        self.report = Report()
+        self.df: dict[str, pd.DataFrame] = {}
 
-        # Define expected columns per table based on DATA_DICTIONARY.md
-        self.expected_columns = {
-            'dim_customer': [
-                'customer_id', 'first_name', 'last_name', 'email', 'customer_segment',
-                'registration_date', 'total_bookings', 'total_spent', 'lifetime_value',
-                'repeat_customer', 'churn_risk', 'created_at', 'updated_at'
-            ],
-            'dim_bus': [
-                'bus_id', 'bus_code', 'bus_type', 'manufacturer', 'purchase_date',
-                'battery_capacity_kwh', 'current_mileage', 'battery_health', 'status',
-                'depot_id', 'created_at', 'updated_at'
-            ],
-            'dim_route': [
-                'route_id', 'route_code', 'route_name', 'origin', 'destination',
-                'distance_km', 'difficulty_level', 'typical_demand', 'is_active',
-                'created_at'
-            ],
-            'dim_depot': [
-                'depot_id', 'depot_code', 'depot_name', 'location_lat', 'location_lng',
-                'capacity', 'current_bus_count', 'has_charging', 'charging_ports',
-                'operational', 'created_at'
-            ],
-            'dim_date': [
-                'date_id', 'full_date', 'day_of_week', 'day_of_week_num', 'week_of_year',
-                'month', 'month_name', 'quarter', 'year', 'is_weekend', 'is_peak_hour',
-                'season', 'holiday_flag', 'created_at'
-            ],
-            'dim_time': [
-                'time_id', 'hour', 'minute', 'period', 'is_peak', 'created_at'
-            ],
-            'fact_trip': [
-                'trip_id', 'route_id', 'bus_id', 'depot_id', 'date_id', 'time_id',
-                'distance_km', 'duration_minutes', 'passengers_count', 'occupancy_rate',
-                'status', 'delay_minutes', 'revenue', 'fuel_energy_kwh', 'created_at'
-            ],
-            'fact_energy': [
-                'energy_id', 'trip_id', 'bus_id', 'date_id', 'time_id',
-                'charging_session_id', 'kwh_consumed', 'energy_per_km', 'charging_status',
-                'battery_level_before', 'battery_level_after', 'station_id', 'created_at'
-            ],
-            'fact_maintenance': [
-                'maintenance_id', 'bus_id', 'date_id', 'issue_type', 'severity',
-                'description', 'cost', 'hours_downtime', 'resolved_at', 'resolution_status',
-                'created_at'
-            ],
-            'fact_booking': [
-                'booking_id', 'trip_id', 'customer_id', 'bus_id', 'route_id',
-                'depot_id', 'date_id', 'time_id', 'booking_value', 'booking_status',
-                'booking_timestamp', 'seats_booked', 'payment_method', 'created_at'
-            ]
-        }
-
-        # Define valid value ranges/sets based on DATA_DICTIONARY.md
-        self.valid_values = {
-            'dim_customer': {
-                'customer_segment': {'frequent', 'occasional', 'new', 'corporate'},
-                'repeat_customer': {True, False},
-                'churn_risk': {'low', 'medium', 'high'}
-            },
-            'dim_bus': {
-                'status': {'active', 'maintenance', 'retired'},
-                'battery_health': (0, 100)
-            },
-            'dim_route': {
-                'difficulty_level': {'easy', 'moderate', 'hard'},
-                'typical_demand': {'low', 'medium', 'high', 'very_high'},
-                'is_active': {True, False}
-            },
-            'dim_depot': {
-                'has_charging': {True, False},
-                'operational': {True, False}
-            },
-            'dim_date': {
-                'is_weekend': {True, False},
-                'is_peak_hour': {True, False},
-                'season': {'spring', 'summer', 'autumn', 'winter'},
-                'holiday_flag': {True, False}
-            },
-            'dim_time': {
-                'period': {'morning_rush', 'midday', 'evening_rush', 'off_peak'},
-                'is_peak': {True, False}
-            },
-            'fact_trip': {
-                'status': {'completed', 'in_progress', 'cancelled', 'delayed'},
-                'occupancy_rate': (0, 100),
-                'delay_minutes': (0, None)  # 0 or positive
-            },
-            'fact_energy': {
-                'charging_status': {'charging', 'discharging', 'idle'},
-                'energy_per_km': (0, None),
-                'battery_level_before': (0, 100),
-                'battery_level_after': (0, 100)
-            },
-            'fact_maintenance': {
-                'issue_type': {'brake', 'battery', 'motor', 'tire', 'electrical', 'other'},
-                'severity': {'low', 'medium', 'high', 'critical'},
-                'resolution_status': {'pending', 'in_progress', 'resolved', 'escalated'},
-                'cost': (0, None),
-                'hours_downtime': (0, None)
-            },
-            'fact_booking': {
-                'booking_status': {'confirmed', 'cancelled', 'completed'},
-                'payment_method': {'card', 'cash', 'digital_wallet'},
-                'seats_booked': (1, None),
-                'booking_value': (0, None)
-            }
-        }
-
-        # Define foreign key relationships
-        self.foreign_keys = {
-            'fact_trip': [
-                ('route_id', 'dim_route', 'route_id'),
-                ('bus_id', 'dim_bus', 'bus_id'),
-                ('depot_id', 'dim_depot', 'depot_id'),
-                ('date_id', 'dim_date', 'date_id'),
-                ('time_id', 'dim_time', 'time_id')
-            ],
-            'fact_energy': [
-                ('trip_id', 'fact_trip', 'trip_id'),
-                ('bus_id', 'dim_bus', 'bus_id'),
-                ('date_id', 'dim_date', 'date_id'),
-                ('time_id', 'dim_time', 'time_id')
-            ],
-            'fact_maintenance': [
-                ('bus_id', 'dim_bus', 'bus_id'),
-                ('date_id', 'dim_date', 'date_id')
-            ],
-            'fact_booking': [
-                ('trip_id', 'fact_trip', 'trip_id'),
-                ('customer_id', 'dim_customer', 'customer_id'),
-                ('bus_id', 'dim_bus', 'bus_id'),
-                ('route_id', 'dim_route', 'route_id'),
-                ('depot_id', 'dim_depot', 'depot_id'),
-                ('date_id', 'dim_date', 'date_id'),
-                ('time_id', 'dim_time', 'time_id')
-            ]
-        }
-
-        # Define nullable columns
-        self.nullable_columns = {
-            'fact_energy': ['charging_session_id', 'station_id'],
-            'fact_maintenance': ['resolved_at'],
-            'dim_depot': ['charging_ports']  # Can be 0
-        }
-
-    def validate_all(self) -> bool:
-        """Run all validation checks."""
-        print("=" * 60)
-        print("VOLTERRA DATA VALIDATION")
-        print("=" * 60)
-
-        # Load all data
-        dataframes = self._load_data()
-
-        # Run validation checks
-        self._check_column_integrity(dataframes)
-        self._check_data_types(dataframes)
-        self._check_value_ranges(dataframes)
-        self._check_nullability(dataframes)
-        self._check_referential_integrity(dataframes)
-        self._check_grain_compliance(dataframes)
-        self._check_kpi_definitions(dataframes)
-
-        # Print results
-        self._print_results()
-
-        # Return success status
-        return len(self.errors) == 0
-
-    def _load_data(self) -> Dict[str, pd.DataFrame]:
-        """Load all CSV data files."""
-        dataframes = {}
-        for table_name in self.expected_columns.keys():
-            file_path = self.data_dir / f"{table_name}.csv"
-            if file_path.exists():
-                dataframes[table_name] = pd.read_csv(file_path)
-                print(f"Loaded {len(dataframes[table_name])} rows from {table_name}.csv")
-            else:
-                self.errors.append(f"Missing data file: {table_name}.csv")
-                dataframes[table_name] = pd.DataFrame()
-        return dataframes
-
-    def _check_column_integrity(self, dataframes: Dict[str, pd.DataFrame]):
-        """Check that all expected columns exist and no unexpected columns."""
-        for table_name, df in dataframes.items():
-            if df.empty:
+    # ---------------------------------------------------------------- loading
+    def load(self) -> None:
+        for table in SCHEMA:
+            path = self.data_dir / f"{table}.csv"
+            if not path.exists():
+                self.report.add("files", f"{table}.csv exists", False, f"missing {path}")
                 continue
-
-            expected = set(self.expected_columns[table_name])
-            actual = set(df.columns)
-
-            missing = expected - actual
-            extra = actual - expected
-
-            if missing:
-                self.errors.append(f"{table_name}: Missing columns: {missing}")
-            if extra:
-                self.warnings.append(f"{table_name}: Extra columns: {extra}")
-
-            if not missing and not extra:
-                self.passed_checks.append(f"{table_name}: Column integrity OK")
-
-    def _check_data_types(self, dataframes: Dict[str, pd.DataFrame]):
-        """Check basic data types."""
-        for table_name, df in dataframes.items():
-            if df.empty:
-                continue
-
-            # Check ID columns are strings/UUIDs
-            id_columns = [col for col in df.columns if 'id' in col.lower()]
-            for col in id_columns:
-                if col in df.columns:
-                    # Check if values look like UUIDs or integers
-                    sample_vals = df[col].dropna().head(10)
-                    if len(sample_vals) > 0:
-                        first_val = str(sample_vals.iloc[0])
-                        if '-' in first_val and len(first_val) == 36:
-                            # Looks like UUID
-                            pass
-                        elif first_val.isdigit() or ('.' in first_val and first_val.replace('.', '').isdigit()):
-                            # Looks like numeric
-                            pass
-                        else:
-                            self.warnings.append(f"{table_name}.{col}: Unexpected ID format: {first_val}")
-
-    def _check_value_ranges(self, dataframes: Dict[str, pd.DataFrame]):
-        """Check that values are within expected ranges."""
-        for table_name, df in dataframes.items():
-            if df.empty or table_name not in self.valid_values:
-                continue
-
-            valid_rules = self.valid_values[table_name]
-            for column, rule in valid_rules.items():
-                if column not in df.columns:
-                    continue
-
-                # Skip nullable columns if all null
-                if column in self.nullable_columns.get(table_name, []) and df[column].isna().all():
-                    continue
-
-                if isinstance(rule, set):  # Categorical values
-                    invalid_values = set(df[column].dropna().unique()) - rule
-                    if invalid_values:
-                        self.errors.append(f"{table_name}.{column}: Invalid values: {invalid_values}")
-                    else:
-                        self.passed_checks.append(f"{table_name}.{column}: Valid categorical values")
-
-                elif isinstance(rule, tuple):  # Numeric range
-                    min_val, max_val = rule
-                    if min_val is not None:
-                        below_min = df[column] < min_val
-                        if below_min.any():
-                            self.errors.append(f"{table_name}.{column}: Values below minimum {min_val}")
-                    if max_val is not None:
-                        above_max = df[column] > max_val
-                        if above_max.any():
-                            self.errors.append(f"{table_name}.{column}: Values above maximum {max_val}")
-
-                    if not ((min_val is not None and below_min.any()) or
-                           (max_val is not None and above_max.any())):
-                        self.passed_checks.append(f"{table_name}.{column}: Valid numeric range")
-
-    def _check_nullability(self, dataframes: Dict[str, pd.DataFrame]):
-        """Check that nullable columns are handled correctly."""
-        for table_name, df in dataframes.items():
-            if df.empty:
-                continue
-
-            nullable_cols = self.nullable_columns.get(table_name, [])
-            for col in nullable_cols:
-                if col in df.columns:
-                    null_count = df[col].isna().sum()
-                    total_count = len(df)
-                    if null_count > 0:
-                        self.passed_checks.append(f"{table_name}.{column}: {null_count} nulls allowed")
-                    # Additional checks could go here
-
-    def _check_referential_integrity(self, dataframes: Dict[str, pd.DataFrame]):
-        """Check foreign key relationships."""
-        print("Checking referential integrity...")
-
-        for table_name, fks in self.foreign_keys.items():
-            if table_name not in dataframes or dataframes[table_name].empty:
-                continue
-
-            df = dataframes[table_name]
-
-            for fk_col, ref_table, ref_col in fks:
-                if ref_table not in dataframes or dataframes[ref_table].empty:
-                    self.warnings.append(f"Reference table {ref_table} not available for FK check")
-                    continue
-
-                ref_df = dataframes[ref_table]
-                if fk_col not in df.columns or ref_col not in ref_df.columns:
-                    self.warnings.append(f"FK columns not found: {fk_col} -> {ref_col}")
-                    continue
-
-                # Check for nulls in FK (should be handled by nullable check)
-                null_fks = df[fk_col].isna().sum()
-
-                # Check that non-null FK values exist in reference table
-                non_null_fks = df[fk_col].dropna()
-                if len(non_null_fks) > 0:
-                    ref_values = set(ref_df[ref_col].dropna().astype(str))
-                    fk_values = set(non_null_fks.astype(str))
-
-                    missing_refs = fk_values - ref_values
-                    if missing_refs:
-                        self.errors.append(f"{table_name}.{fk_col} -> {ref_table}.{ref_col}: {len(missing_refs)} orphaned references")
-                    else:
-                        self.passed_checks.append(f"{table_name}.{fk_col} -> {ref_table}.{ref_col}: Referential integrity OK")
-
-    def _check_grain_compliance(self, dataframes: Dict[str, pd.DataFrame]):
-        """Check that fact tables comply with their defined grain."""
-        print("Checking grain compliance...")
-
-        # fact_trip: one row per trip instance
-        if 'fact_trip' in dataframes and not dataframes['fact_trip'].empty:
-            df = dataframes['fact_trip']
-            duplicate_trips = df.duplicated(subset=['trip_id']).sum()
-            if duplicate_trips > 0:
-                self.errors.append(f"fact_trip: {duplicate_trips} duplicate trip_id values (violates grain: one row per trip instance)")
+            if table == "fact_bookings":
+                self.df[table] = pd.read_csv(path, usecols=BOOKING_COLS, dtype={"booking_status": "category", "payment_method": "category"})
             else:
-                self.passed_checks.append("fact_trip: Grain compliance OK (unique trip_id)")
+                self.df[table] = pd.read_csv(path)
+            self.report.add("files", f"{table}.csv exists", True, f"{len(self.df[table]):,} rows")
 
-        # fact_energy: one row per energy reading
-        if 'fact_energy' in dataframes and not dataframes['fact_energy'].empty:
-            df = dataframes['fact_energy']
-            duplicate_energy = df.duplicated(subset=['energy_id']).sum()
-            if duplicate_energy > 0:
-                self.errors.append(f"fact_energy: {duplicate_energy} duplicate energy_id values")
-            else:
-                self.passed_checks.append("fact_energy: Grain compliance OK (unique energy_id)")
+    # ---------------------------------------------------------------- checks
+    def check_structure(self) -> None:
+        for table, spec in SCHEMA.items():
+            df = self.df.get(table)
+            if df is None:
+                continue
+            missing = [c for c in spec["not_null"] if c not in df.columns]
+            self.report.add("columns", f"{table} required columns", not missing, f"missing: {missing}" if missing else "")
+            present = [c for c in spec["not_null"] if c in df.columns]
+            nulls = {c: int(n) for c, n in df[present].isna().sum().items() if n}
+            self.report.add("nullability", f"{table} NOT NULL columns", not nulls, str(nulls) if nulls else "")
+            pk = spec["pk"]
+            dup = int(df[pk].duplicated().sum()) if pk in df else -1
+            self.report.add("grain", f"{table} one row per {pk}", dup == 0, f"{dup} duplicates" if dup else "")
+            self.report.add("grain", f"{table} non-empty", len(df) > 0, f"{len(df)} rows")
 
-        # fact_maintenance: one row per maintenance event
-        if 'fact_maintenance' in dataframes and not dataframes['fact_maintenance'].empty:
-            df = dataframes['fact_maintenance']
-            duplicate_maintenance = df.duplicated(subset=['maintenance_id']).sum()
-            if duplicate_maintenance > 0:
-                self.errors.append(f"fact_maintenance: {duplicate_maintenance} duplicate maintenance_id values")
-            else:
-                self.passed_checks.append("fact_maintenance: Grain compliance OK (unique maintenance_id)")
+    def check_domains_and_ranges(self) -> None:
+        for (table, col), allowed in DOMAINS.items():
+            df = self.df.get(table)
+            if df is None or col not in df:
+                continue
+            bad = set(df[col].dropna().astype(str).unique()) - allowed
+            self.report.add("domain", f"{table}.{col} in allowed set", not bad, f"unexpected {sorted(bad)}" if bad else "")
+        for (table, col), (lo, hi) in RANGES.items():
+            df = self.df.get(table)
+            if df is None or col not in df:
+                continue
+            s = df[col].dropna()
+            bad = int(((s < lo) | ((s > hi) if hi is not None else False)).sum())
+            self.report.add("range", f"{table}.{col} within [{lo}, {hi if hi is not None else '∞'}]", bad == 0, f"{bad} out of range" if bad else "")
 
-        # fact_booking: one row per booking transaction
-        if 'fact_booking' in dataframes and not dataframes['fact_booking'].empty:
-            df = dataframes['fact_booking']
-            duplicate_bookings = df.duplicated(subset=['booking_id']).sum()
-            if duplicate_bookings > 0:
-                self.errors.append(f"fact_booking: {duplicate_bookings} duplicate booking_id values")
-            else:
-                self.passed_checks.append("fact_booking: Grain compliance OK (unique booking_id)")
+    def check_referential_integrity(self) -> None:
+        for child, col, parent in FOREIGN_KEYS:
+            c, p = self.df.get(child), self.df.get(parent)
+            if c is None or p is None:
+                continue
+            pk = SCHEMA[parent]["pk"]
+            orphans = int((~c[col].isin(p[pk])).sum())
+            self.report.add("referential", f"{child}.{col} -> {parent}.{pk}", orphans == 0, f"{orphans} orphans" if orphans else "")
 
-    def _check_kpi_definitions(self, dataframes: Dict[str, pd.DataFrame]):
-        """Check that KPI calculations match DATA_DICTIONARY.md definitions."""
-        print("Checking KPI definitions...")
+    def check_consistency(self) -> None:
+        t, e, b = self.df.get("fact_trips"), self.df.get("fact_energy"), self.df.get("fact_bookings")
+        c, d, bus = self.df.get("dim_customer"), self.df.get("dim_date"), self.df.get("dim_bus")
+        if t is not None:
+            canc = t[t.status == "cancelled"]
+            self.report.add("consistency", "cancelled trips carry no passengers/revenue",
+                            bool((canc.passengers_count == 0).all() and (canc.revenue == 0).all()))
+            delayed = t[t.status == "delayed"]
+            self.report.add("consistency", "delayed trips have delay_minutes > 5", bool((delayed.delay_minutes > 5).all()))
+        if t is not None and e is not None:
+            dis = e[e.charging_status == "discharging"].merge(t[["trip_id", "fuel_energy_kwh"]], on="trip_id")
+            diff = float((dis.kwh_consumed - dis.fuel_energy_kwh).abs().max()) if len(dis) else 0.0
+            self.report.add("consistency", "discharge kWh equals trip fuel_energy_kwh", diff < 0.011, f"max diff {diff:.3f}")
+            chg = e[e.charging_status == "charging"]
+            self.report.add("consistency", "charging rows raise battery level",
+                            bool((chg.battery_level_after >= chg.battery_level_before).all()))
+            self.report.add("consistency", "only charging rows have a station / session",
+                            bool(e.loc[e.charging_status != "charging", "station_id"].isna().all()))
+        if b is not None and c is not None:
+            live = b[b.booking_status != "cancelled"]
+            per_c = live.groupby("customer_id").size()
+            merged = c.set_index("customer_id")["total_bookings"].reindex(per_c.index)
+            self.report.add("consistency", "dim_customer.total_bookings matches fact_bookings",
+                            bool((merged == per_c).all()))
+            first = live.merge(d[["date_id", "full_date"]], on="date_id").groupby("customer_id")["full_date"].min()
+            reg = c.set_index("customer_id")["registration_date"].reindex(first.index)
+            self.report.add("consistency", "no booking before customer registration", bool((reg <= first).all()))
+            self.report.add("consistency", "repeat_customer == total_bookings > 1",
+                            bool((c.repeat_customer == (c.total_bookings > 1)).all()))
+        if b is not None and t is not None:
+            seats = b[b.booking_status != "cancelled"].groupby("trip_id").seats_booked.count()
+            pax = t.set_index("trip_id").passengers_count.reindex(seats.index)
+            self.report.add("consistency", "bookings per trip <= passengers on running trips",
+                            bool((seats <= pax.where(pax > 0, np.inf)).all()))
+        if d is not None:
+            dates = pd.to_datetime(d.full_date)
+            contiguous = bool((dates.diff().dropna() == pd.Timedelta(days=1)).all())
+            self.report.add("coverage", "dim_date is contiguous", contiguous, f"{dates.min().date()} -> {dates.max().date()}")
+        if self.df.get("dim_time") is not None:
+            self.report.add("coverage", "dim_time has 24 hourly slots", len(self.df["dim_time"]) == 24)
+        if t is not None and d is not None:
+            covered = t.date_id.nunique() / len(d)
+            self.report.add("coverage", "trips on >= 95% of dates", covered >= 0.95, f"{covered:.1%}")
+        if bus is not None:
+            self.report.add("coverage", "fleet has active buses", bool((bus.status == "active").any()))
 
-        if 'fact_trip' not in dataframes or dataframes['fact_trip'].empty:
-            self.warnings.append("Cannot validate KPIs: fact_trip data missing")
+    def check_kpis_and_patterns(self) -> None:
+        """KPI sanity ranges per DATA_DICTIONARY.md + expected behavioural signals."""
+        t, d, e, m, bus = (self.df.get(k) for k in ("fact_trips", "dim_date", "fact_energy", "fact_maintenance", "dim_bus"))
+        if t is None or d is None:
             return
+        tt = t.merge(d[["date_id", "is_weekend", "season", "holiday_flag"]], on="date_id")
+        run = tt[tt.status != "cancelled"]
+        occ = run.occupancy_rate.mean()
+        self.report.add("kpi", "avg occupancy between 20% and 85%", 20 <= occ <= 85, f"{occ:.1f}%")
+        on_time = (t.delay_minutes == 0).mean() * 100
+        self.report.add("kpi", "on-time rate between 60% and 98%", 60 <= on_time <= 98, f"{on_time:.1f}%")
+        cancel = (t.status == "cancelled").mean() * 100
+        self.report.add("kpi", "trip cancellation rate below 10%", cancel < 10, f"{cancel:.2f}%")
+        rev, cost = t.revenue.sum(), t.operating_cost.sum()
+        margin = (rev - cost) / rev * 100 if rev else 0
+        self.report.add("kpi", "profitability between -20% and 60%", -20 <= margin <= 60, f"{margin:.1f}%")
+        if e is not None:
+            epk = e.loc[e.charging_status == "discharging", "energy_per_km"].mean()
+            self.report.add("kpi", "energy/km between 0.8 and 2.5 kWh/km", 0.8 <= epk <= 2.5, f"{epk:.2f}")
+        hour = run.time_id // 100
+        rush = run[hour.isin([7, 8, 17, 18])].occupancy_rate.mean()
+        off = run[hour.isin([5, 11, 14, 22, 23])].occupancy_rate.mean()
+        self.report.add("pattern", "rush-hour occupancy > off-peak", rush > off * 1.3, f"rush {rush:.1f} vs off {off:.1f}")
+        wk = run.groupby("is_weekend").passengers_count.mean()
+        if len(wk) == 2:
+            self.report.add("pattern", "weekday demand > weekend", wk[False] > wk[True], f"{wk[False]:.1f} vs {wk[True]:.1f}")
+        if tt.season.nunique() > 1:
+            s = run.groupby("season").passengers_count.mean()
+            self.report.add("pattern", "seasonality present (season means differ > 3%)", s.max() / s.min() > 1.03, s.round(1).to_dict().__str__())
+        if m is not None and bus is not None and len(m) >= 10:
+            per_bus = m.groupby("bus_id").size().reindex(bus.bus_id, fill_value=0)
+            weak = bus.set_index("bus_id").battery_health < bus.battery_health.median()
+            self.report.add("pattern", "weaker batteries -> more maintenance",
+                            per_bus[weak.values].mean() > per_bus[~weak.values].mean(),
+                            f"{per_bus[weak.values].mean():.2f} vs {per_bus[~weak.values].mean():.2f} events/bus")
 
-        df_trips = dataframes['fact_trip']
+    # ---------------------------------------------------------------- run
+    def validate_all(self) -> bool:
+        self.load()
+        if any(not c.passed for c in self.report.checks):
+            return False
+        self.check_structure()
+        self.check_domains_and_ranges()
+        self.check_referential_integrity()
+        self.check_consistency()
+        self.check_kpis_and_patterns()
+        return self.report.ok
 
-        # Check a few key KPIs from DATA_DICTIONARY.md
-        # 1. trips: COUNT(DISTINCT trip_id) FROM fact_trips WHERE status = 'completed'
-        completed_trips = df_trips[df_trips['status'] == 'completed']
-        expected_trips = len(completed_trips['trip_id'].unique())
-
-        # 2. passengers: SUM(passengers_count) FROM fact_trips
-        expected_passengers = df_trips['passengers_count'].sum()
-
-        # 3. occupancy: AVG(occupancy_rate) FROM fact_trips
-        expected_occupancy = df_trips['occupancy_rate'].mean()
-
-        # 4. revenue: SUM(revenue) FROM fact_trips
-        expected_revenue = df_trips['revenue'].sum()
-
-        # These are just sanity checks - values should be reasonable
-        if expected_trips > 0:
-            self.passed_checks.append(f"KPI trips: {expected_trips:,} completed trips")
-        if expected_passengers > 0:
-            self.passed_checks.append(f"KPI passengers: {expected_passengers:,} total passengers")
-        if 0 <= expected_occupancy <= 100:
-            self.passed_checks.append(f"KPI occupancy: {expected_occupancy:.1f}% average")
-        if expected_revenue > 0:
-            self.passed_checks.append(f"KPI revenue: ${expected_revenue:,.2f} total revenue")
-
-    def _print_results(self):
-        """Print validation results."""
-        print("\n" + "=" * 60)
-        print("VALIDATION RESULTS")
-        print("=" * 60)
-
-        if self.passed_checks:
-            print(f"\nPASSED CHECKS ({len(self.passed_checks)}):")
-            for check in self.passed_checks[:10]:  # Show first 10
-                print(f"  ✓ {check}")
-            if len(self.passed_checks) > 10:
-                print(f"  ... and {len(self.passed_checks) - 10} more")
-
-        if self.warnings:
-            print(f"\nWARNINGS ({len(self.warnings)}):")
-            for warning in self.warnings[:5]:
-                print(f"  ⚠ {warning}")
-            if len(self.warnings) > 5:
-                print(f"  ... and {len(self.warnings) - 5} more")
-
-        if self.errors:
-            print(f"\nERRORS ({len(self.errors)}):")
-            for error in self.errors:
-                print(f"  ✗ {error}")
-        else:
-            print("\n✓ ALL VALIDATIONS PASSED")
-
-        print("\n" + "=" * 60)
-
-        # Write detailed report
-        report = {
-            'validation_timestamp': datetime.now().isoformat(),
-            'passed_checks': self.passed_checks,
-            'warnings': self.warnings,
-            'errors': self.errors,
-            'summary': {
-                'passed': len(self.passed_checks),
-                'warnings': len(self.warnings),
-                'errors': len(self.errors),
-                'success': len(self.errors) == 0
-            }
-        }
-
-        report_path = self.data_dir / 'validation_report.json'
-        with open(report_path, 'w') as f:
-            json.dump(report, f, indent=2)
-        print(f"Detailed report saved to: {report_path}")
+    def print_report(self) -> None:
+        by_cat: dict[str, list[Check]] = {}
+        for c in self.report.checks:
+            by_cat.setdefault(c.category, []).append(c)
+        for cat, checks in by_cat.items():
+            passed = sum(c.passed for c in checks)
+            print(f"\n[{cat}] {passed}/{len(checks)} passed")
+            for c in checks:
+                if not c.passed or cat in ("kpi", "pattern"):
+                    mark = "PASS" if c.passed else "FAIL"
+                    print(f"  {mark}  {c.name}" + (f"  - {c.detail}" if c.detail else ""))
+        total, failed = len(self.report.checks), len(self.report.failures)
+        print(f"\n{total - failed}/{total} checks passed" + ("" if not failed else f" - {failed} FAILED"))
 
 
-def main():
-    """Main validation function."""
-    validator = DataValidator()
-    success = validator.validate_all()
-
-    if success:
-        print("\n🎉 Data validation successful!")
-        return 0
-    else:
-        print("\n❌ Data validation failed!")
-        return 1
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="Validate VOLTERRA synthetic data")
+    p.add_argument("--data-dir", default="data")
+    p.add_argument("--json", help="write the report as JSON to this path")
+    a = p.parse_args(argv)
+    v = DataValidator(a.data_dir)
+    ok = v.validate_all()
+    v.print_report()
+    out = Path(a.json) if a.json else v.data_dir / "validation_report.json"
+    out.write_text(json.dumps({"passed": ok, "checks": [asdict(c) for c in v.report.checks]}, indent=2), encoding="utf-8")
+    print("Data validation", "PASSED" if ok else "FAILED")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    exit(main())
+    sys.exit(main())

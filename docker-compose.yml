@@ -1,0 +1,68 @@
+# Local stack:  docker compose up --build   ->  web http://localhost:3000, API http://localhost:8000/docs
+# First start runs the `seed` job (generate -> validate -> load -> train, ~3-4 min for the dev profile).
+name: volterra
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${DATABASE_NAME:-volterra}
+      POSTGRES_USER: ${DATABASE_USER:-postgres}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-postgres}
+    ports: ["${DB_PORT:-5432}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  seed:
+    build: { context: ., dockerfile: infra/api.Dockerfile }
+    command: ["python", "scripts/run_pipeline.py", "--if-empty", "--profile", "${VOLTERRA_DATA_PROFILE:-dev}", "--data-dir", "/app/data"]
+    environment: &api-env
+      DATABASE_URL: postgresql://${DATABASE_USER:-postgres}:${DATABASE_PASSWORD:-postgres}@db:5432/${DATABASE_NAME:-volterra}
+      ML_MODEL_DIR: /app/models
+    volumes: [models:/app/models]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    build: { context: ., dockerfile: infra/api.Dockerfile }
+    environment:
+      <<: *api-env
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      API_TOKEN_SECRET: ${API_TOKEN_SECRET:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      POWERBI_REPORT_URL: ${POWERBI_REPORT_URL:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      API_WORKERS: ${API_WORKERS:-2}
+    ports: ["${API_PORT:-8000}:8000"]
+    volumes: [models:/app/models:ro]
+    depends_on:
+      db: { condition: service_healthy }
+      seed: { condition: service_completed_successfully }
+
+  web:
+    build: { context: src/frontend }
+    environment:
+      BACKEND_URL: http://api:8000
+      API_TOKEN: ${API_TOKEN_SECRET:-}
+      NEXT_PUBLIC_POWERBI_URL: ${POWERBI_REPORT_URL:-}
+    ports: ["${WEB_PORT:-3000}:3000"]
+    depends_on:
+      api: { condition: service_healthy }
+
+  pgadmin:
+    image: dpage/pgadmin4:8
+    profiles: ["admin"]          # docker compose --profile admin up
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@volterra.local
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin}
+    ports: ["5050:80"]
+    depends_on: [db]
+
+volumes:
+  pgdata:
+  models:
